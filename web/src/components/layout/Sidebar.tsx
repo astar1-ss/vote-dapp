@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom'
-import { ShieldCheck, Users, Vote, Settings2, Menu, X, Moon, Sun, ChevronLeft, ChevronRight } from 'lucide-react'
+import { ShieldCheck, Users, Vote, Menu, X, Moon, Sun, ChevronLeft, ChevronRight, Settings } from 'lucide-react'
 import { cn } from '../../utils/cn'
 import { WalletStatus } from '../shared/WalletStatus'
 import { useSidebarStore } from '../../store/sidebarStore'
@@ -9,8 +9,9 @@ import { useState } from 'react'
 const links = [
   { to: '/', label: 'Dashboard', icon: ShieldCheck },
   { to: '/voters', label: 'Voter Registry', icon: Users },
-  { to: '/candidates', label: 'Candidates', icon: Vote },
-  { to: '/settings', label: 'Settings', icon: Settings2 },
+  { to: '/candidates', label: 'Candidates', icon: Users },
+  { to: '/vote', label: 'Vote', icon: Vote },
+  { to: '/settings', label: 'Settings', icon: Settings },
 ]
 
 export function Sidebar() {

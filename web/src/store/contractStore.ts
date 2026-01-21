@@ -15,6 +15,7 @@ interface ContractState {
   getCandidate: (candidateId: number) => Promise<{ id: bigint; name: string; voteCount: bigint }>
   getCandidateCount: () => Promise<number>
   setElectionWindow: (startTime: number, endTime: number) => Promise<void>
+  checkVoterStatus: (voterAddress: string) => Promise<{ isVoter: boolean; hasVoted: boolean }>
 }
 
 export const useContractStore = create<ContractState>((set, get) => ({
@@ -142,6 +143,21 @@ export const useContractStore = create<ContractState>((set, get) => ({
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : 'Failed to set election window'
       set({ error: errorMsg, loading: false })
+      throw error
+    }
+  },
+
+  checkVoterStatus: async (voterAddress: string) => {
+    const { contract } = get()
+    if (!contract) throw new Error('Contract not initialized')
+
+    try {
+      const isVoter = await contract.isVoter(voterAddress)
+      const hasVoted = await contract.hasVoted(voterAddress)
+      console.log('Voter status for', voterAddress, '- isVoter:', isVoter, 'hasVoted:', hasVoted)
+      return { isVoter, hasVoted }
+    } catch (error) {
+      console.error('Failed to check voter status:', error)
       throw error
     }
   },

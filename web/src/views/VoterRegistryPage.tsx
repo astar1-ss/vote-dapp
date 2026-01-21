@@ -1,26 +1,39 @@
-import { CheckCircle2, Loader2, Plus, UserPlus, XCircle } from 'lucide-react'
+import { Loader2, Plus, UserPlus, Search } from 'lucide-react'
 import { useState, useEffect } from 'react'
-import { useVoters } from '../hooks/useSupabase'
 import { useWalletStore } from '../store/walletStore'
 import { useContractStore } from '../store/contractStore'
 import { showToast } from '../lib/toast'
-import { FaceVerification } from '../components/shared/FaceVerification'
 import { cn } from '../utils/cn'
 
 export default function VoterRegistryPage() {
   const { provider } = useWalletStore()
-  const { contract, initializeContract, registerVoter, loading: contractLoading } = useContractStore()
-  const { voters, loading, addVoter, verifyFace, refetch } = useVoters()
+  const { contract, initializeContract, registerVoter, checkVoterStatus, loading: contractLoading } = useContractStore()
   const [walletAddress, setWalletAddress] = useState('')
-  const [email, setEmail] = useState('')
   const [isAddingVoter, setIsAddingVoter] = useState(false)
-  const [verifyingVoterId, setVerifyingVoterId] = useState<string | null>(null)
+  const [registeredVoters, setRegisteredVoters] = useState<string[]>([])
+  const [checkAddress, setCheckAddress] = useState('')
+  const [checkResult, setCheckResult] = useState<{ isVoter: boolean; hasVoted: boolean } | null>(null)
+  const [isChecking, setIsChecking] = useState(false)
 
   useEffect(() => {
     if (provider && !contract) {
       initializeContract(provider).catch(console.error)
     }
   }, [provider, contract, initializeContract])
+
+  async function handleCheckVoter() {
+    if (!checkAddress.trim() || !contract) return
+    
+    setIsChecking(true)
+    try {
+      const status = await checkVoterStatus(checkAddress.trim())
+      setCheckResult(status)
+    } catch (error) {
+      showToast({ variant: 'error', title: 'Error', description: 'Failed to check voter status' })
+    } finally {
+      setIsChecking(false)
+    }
+  }
 
   async function handleAddVoter(e: React.FormEvent) {
     e.preventDefault()
@@ -29,31 +42,24 @@ export default function VoterRegistryPage() {
       return
     }
 
+    if (!contract) {
+      showToast({ variant: 'error', title: 'Error', description: 'Please connect your wallet first' })
+      return
+    }
+
     setIsAddingVoter(true)
 
     try {
-      // Step 1: Add to Supabase
-      await addVoter(walletAddress.trim(), email.trim() || undefined)
+      // Register on blockchain
+      await registerVoter(walletAddress.trim())
+      showToast({
+        variant: 'success',
+        title: 'Voter Registered',
+        description: 'Voter registered on blockchain successfully',
+      })
 
-      // Step 2: Register on blockchain (if wallet connected)
-      if (contract) {
-        await registerVoter(walletAddress.trim())
-        showToast({
-          variant: 'success',
-          title: 'Voter Registered',
-          description: 'Voter added to database and blockchain',
-        })
-      } else {
-        showToast({
-          variant: 'success',
-          title: 'Voter Added',
-          description: 'Voter added to database. Connect wallet to register on blockchain.',
-        })
-      }
-
+      setRegisteredVoters([...registeredVoters, walletAddress.trim()])
       setWalletAddress('')
-      setEmail('')
-      refetch()
     } catch (error) {
       showToast({
         variant: 'error',
@@ -62,25 +68,6 @@ export default function VoterRegistryPage() {
       })
     } finally {
       setIsAddingVoter(false)
-    }
-  }
-
-  async function handleVerifyFace(voterId: string, faceToken: string) {
-    try {
-      await verifyFace(voterId, faceToken)
-      showToast({
-        variant: 'success',
-        title: 'Face Verified',
-        description: 'Voter identity verified successfully',
-      })
-      setVerifyingVoterId(null)
-      refetch()
-    } catch (error) {
-      showToast({
-        variant: 'error',
-        title: 'Verification Failed',
-        description: error instanceof Error ? error.message : 'Failed to verify face',
-      })
     }
   }
 
@@ -116,19 +103,6 @@ export default function VoterRegistryPage() {
               />
             </div>
 
-            <div>
-              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                Email (Optional)
-              </label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="voter@example.com"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/60 px-4 py-3 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 shadow-sm"
-              />
-            </div>
-
             <button
               type="submit"
               disabled={isAddingVoter || contractLoading}
@@ -160,71 +134,85 @@ export default function VoterRegistryPage() {
           </form>
         </div>
 
+        {/* Check Voter Status */}
+        <div className="mb-6 sm:mb-8 rounded-xl border border-emerald-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-6 backdrop-blur-sm shadow-xl shadow-emerald-200/30 dark:shadow-slate-900/50">
+          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 mb-4 flex items-center gap-2">
+            <Search className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+            Check Voter Status (Blockchain)
+          </h2>
+
+          <div className="space-y-4">
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={checkAddress}
+                onChange={(e) => setCheckAddress(e.target.value)}
+                placeholder="Enter wallet address to check..."
+                className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/60 px-4 py-3 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 shadow-sm"
+              />
+              <button
+                onClick={handleCheckVoter}
+                disabled={!checkAddress.trim() || !contract || isChecking}
+                className={cn(
+                  'rounded-lg px-6 py-3 font-semibold transition-all',
+                  'bg-emerald-600 text-white hover:bg-emerald-700',
+                  'disabled:opacity-50 disabled:cursor-not-allowed',
+                  'flex items-center gap-2'
+                )}
+              >
+                {isChecking ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                Check
+              </button>
+            </div>
+
+            {checkResult && (
+              <div className={cn(
+                'rounded-lg p-4 border',
+                checkResult.isVoter 
+                  ? 'border-emerald-500/50 bg-emerald-500/10' 
+                  : 'border-red-500/50 bg-red-500/10'
+              )}>
+                <p className={cn('font-semibold', checkResult.isVoter ? 'text-emerald-400' : 'text-red-400')}>
+                  {checkResult.isVoter ? '✅ Registered Voter' : '❌ Not Registered'}
+                </p>
+                {checkResult.isVoter && (
+                  <p className={cn('text-sm mt-1', checkResult.hasVoted ? 'text-amber-400' : 'text-slate-400')}>
+                    {checkResult.hasVoted ? '🗳️ Has already voted' : '🗳️ Has not voted yet'}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
         {/* Voters List */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-6 backdrop-blur-sm shadow-xl shadow-slate-200/30 dark:shadow-slate-900/50">
           <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 mb-4">
-            Registered Voters ({voters.length})
+            Recently Registered ({registeredVoters.length})
           </h2>
+          <p className="text-sm text-slate-500 mb-4">Voters registered in this session. Use "Check Voter Status" above to verify any address on blockchain.</p>
 
-          {loading ? (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-8 w-8 animate-spin text-blue-400" />
-            </div>
-          ) : voters.length === 0 ? (
-            <div className="text-center py-12">
-              <p className="text-slate-400">No voters registered yet</p>
+          {registeredVoters.length === 0 ? (
+            <div className="text-center py-8">
+              <p className="text-slate-400">No voters registered in this session</p>
             </div>
           ) : (
             <div className="space-y-4">
-              {voters.map((voter) => (
+              {registeredVoters.map((voter, index) => (
                 <div
-                  key={voter.id}
+                  key={index}
                   className="rounded-lg border border-slate-700 bg-slate-800/40 p-4"
                 >
                   <div className="flex items-start justify-between gap-4">
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1">
-                        <p className="font-mono text-sm text-slate-200 truncate">
-                          {voter.wallet_address}
-                        </p>
-                        {voter.face_verified ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-400 flex-shrink-0" />
-                        ) : (
-                          <XCircle className="h-4 w-4 text-slate-500 flex-shrink-0" />
-                        )}
-                      </div>
-                      {voter.email && (
-                        <p className="text-sm text-slate-400">{voter.email}</p>
-                      )}
-                      <p className="text-xs text-slate-500 mt-1">
-                        Registered: {new Date(voter.created_at).toLocaleDateString()}
+                      <p className="font-mono text-sm text-slate-200 truncate">
+                        {voter}
+                      </p>
+                      <p className="text-xs text-emerald-400 mt-1">
+                        ✅ Registered on blockchain
                       </p>
                     </div>
-
-                    {!voter.face_verified && (
-                      <button
-                        onClick={() => setVerifyingVoterId(voter.id)}
-                        className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
-                      >
-                        Verify Face
-                      </button>
-                    )}
                   </div>
-
-                  {/* Face Verification Modal */}
-                  {verifyingVoterId === voter.id && (
-                    <div className="mt-4">
-                      <FaceVerification
-                        onVerified={(token) => handleVerifyFace(voter.id, token)}
-                      />
-                      <button
-                        onClick={() => setVerifyingVoterId(null)}
-                        className="mt-2 text-sm text-slate-400 hover:text-slate-300"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  )}
                 </div>
               ))}
             </div>

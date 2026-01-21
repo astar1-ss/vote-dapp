@@ -1,25 +1,29 @@
-import { CheckCircle, Loader2, Vote as VoteIcon, Users, Calendar, AlertCircle } from 'lucide-react'
+import { CheckCircle, Loader2, Vote as VoteIcon, AlertCircle } from 'lucide-react'
 import { useState, useEffect } from 'react'
-import { useElections, useCandidates, useVotes } from '../hooks/useSupabase'
 import { useWalletStore } from '../store/walletStore'
 import { useContractStore } from '../store/contractStore'
 import { showToast } from '../lib/toast'
-import { FaceVerification } from '../components/shared/FaceVerification'
 import { MetaMaskInstructions } from '../components/shared/MetaMaskInstructions'
+import { FaceVerification } from '../components/shared/FaceVerification'
 import { cn } from '../utils/cn'
-import { supabase } from '../lib/supabaseClient'
+
+interface BlockchainCandidate {
+  id: number
+  name: string
+  voteCount: number
+}
 
 export default function VotePage() {
   const { account, provider, initialize } = useWalletStore()
-  const { contract, initializeContract, vote, loading: contractLoading } = useContractStore()
-  const { elections } = useElections()
-  const [activeElection, setActiveElection] = useState<any>(null)
-  const { candidates } = useCandidates(activeElection?.id)
-  const { recordVote } = useVotes(activeElection?.id)
+  const { contract, initializeContract, vote, getCandidateCount, getCandidate, loading: contractLoading } = useContractStore()
+  const [blockchainCandidates, setBlockchainCandidates] = useState<BlockchainCandidate[]>([])
+  const [loadingCandidates, setLoadingCandidates] = useState(false)
   const [isVoting, setIsVoting] = useState(false)
-  const [selectedCandidate, setSelectedCandidate] = useState<string | null>(null)
+  const [selectedCandidate, setSelectedCandidate] = useState<number | null>(null)
+  const [hasVoted, setHasVoted] = useState(false)
+  const [faceVerified, setFaceVerified] = useState(false)
   const [showFaceVerification, setShowFaceVerification] = useState(false)
-  const [pendingVote, setPendingVote] = useState<any>(null)
+  const [pendingVote, setPendingVote] = useState<{ id: number; name: string } | null>(null)
 
   // Initialize wallet on load
   useEffect(() => {
@@ -32,49 +36,37 @@ export default function VotePage() {
     }
   }, [provider, contract, initializeContract])
 
+  // Fetch blockchain candidates
   useEffect(() => {
-    // Find active election (current time between start and end)
-    const now = new Date()
-    const active = elections.find(
-      (e) => e.start_time && e.end_time && new Date(e.start_time) <= now && new Date(e.end_time) >= now
-    )
-    setActiveElection(active || elections[0] || null)
-  }, [elections])
-
-  // Check if current user has already voted
-  // Note: We'll need to fetch the voter record to check by ID, but for now we can check after each vote
-  const [hasVoted, setHasVoted] = useState(false)
-
-  useEffect(() => {
-    async function checkIfVoted() {
-      if (!account || !activeElection) return
-
+    async function fetchBlockchainCandidates() {
+      if (!contract) return
+      
+      setLoadingCandidates(true)
       try {
-        // Check if voter exists and has voted
-        const { data: voter } = await supabase
-          .from('voters')
-          .select('id')
-          .eq('wallet_address', account.toLowerCase())
-          .single()
-
-        if (voter) {
-          const { data: existingVotes } = await supabase
-            .from('votes')
-            .select('id')
-            .eq('voter_id', voter.id)
-            .eq('election_id', activeElection.id)
-
-          setHasVoted(!!(existingVotes && existingVotes.length > 0))
+        const count = await getCandidateCount()
+        const fetchedCandidates: BlockchainCandidate[] = []
+        
+        for (let i = 1; i <= count; i++) {
+          const candidate = await getCandidate(i)
+          fetchedCandidates.push({
+            id: Number(candidate.id),
+            name: candidate.name,
+            voteCount: Number(candidate.voteCount)
+          })
         }
+        
+        setBlockchainCandidates(fetchedCandidates)
       } catch (error) {
-        console.error('Error checking vote status:', error)
+        console.error('Failed to fetch blockchain candidates:', error)
+      } finally {
+        setLoadingCandidates(false)
       }
     }
 
-    checkIfVoted()
-  }, [account, activeElection])
+    fetchBlockchainCandidates()
+  }, [contract, getCandidateCount, getCandidate])
 
-  async function handleVoteClick(candidate: any) {
+  async function handleVoteClick(candidateId: number, candidateName: string) {
     if (!account) {
       showToast({ variant: 'error', title: 'Wallet Required', description: 'Please connect MetaMask to vote' })
       return
@@ -85,66 +77,88 @@ export default function VotePage() {
       return
     }
 
-    // Trigger face verification
-    setPendingVote(candidate)
-    setShowFaceVerification(true)
-  }
-
-  async function handleFaceVerified(_faceToken: string) {
-    console.log('Face verified! Starting vote recording...')
-    
-    if (!pendingVote || !account || !activeElection) {
-      console.error('Missing data:', { pendingVote, account, activeElection })
-      showToast({
-        variant: 'error',
-        title: 'Error',
-        description: 'Missing required data. Please try again.',
-      })
+    if (!contract) {
+      showToast({ variant: 'error', title: 'Error', description: 'Contract not initialized' })
       return
     }
 
+    // Require face verification before voting
+    if (!faceVerified) {
+      setPendingVote({ id: candidateId, name: candidateName })
+      setShowFaceVerification(true)
+      return
+    }
+
+    await castVote(candidateId, candidateName)
+  }
+
+  async function castVote(candidateId: number, candidateName: string) {
     setIsVoting(true)
-    setShowFaceVerification(false)
+    setSelectedCandidate(candidateId)
 
     try {
-      console.log('Recording vote for:', pendingVote.name)
-      
-      // Step 1: Cast vote on blockchain (skip if no contract)
-      let txHash = ''
-      if (contract) {
-        console.log('Casting vote on blockchain...')
-        txHash = await vote(pendingVote.candidate_number)
-        showToast({
-          variant: 'success',
-          title: 'Vote Recorded on Blockchain',
-          description: `Transaction: ${txHash.slice(0, 10)}...`,
-        })
-      }
-
-      // Step 2: Record vote in database
-      console.log('Recording vote in database...')
-      await recordVote(activeElection.id, account, pendingVote.candidate_number, txHash || 'no-blockchain')
-
+      const txHash = await vote(candidateId)
       showToast({
         variant: 'success',
         title: '✅ Vote Cast Successfully!',
-        description: `You voted for ${pendingVote.name}`,
+        description: `You voted for ${candidateName}. TX: ${txHash.slice(0, 10)}...`,
       })
 
-      setPendingVote(null)
-      setSelectedCandidate(null)
       setHasVoted(true)
+      setSelectedCandidate(null)
+      
+      // Refresh candidates to show updated vote count
+      const count = await getCandidateCount()
+      const fetchedCandidates: BlockchainCandidate[] = []
+      for (let i = 1; i <= count; i++) {
+        const candidate = await getCandidate(i)
+        fetchedCandidates.push({
+          id: Number(candidate.id),
+          name: candidate.name,
+          voteCount: Number(candidate.voteCount)
+        })
+      }
+      setBlockchainCandidates(fetchedCandidates)
       
     } catch (error) {
       console.error('Voting error:', error)
-      showToast({
-        variant: 'error',
-        title: 'Voting Failed',
-        description: error instanceof Error ? error.message : 'Failed to cast vote',
-      })
-      setShowFaceVerification(false)
+      const errorMsg = error instanceof Error ? error.message : 'Failed to cast vote'
+      
+      // Check for common errors
+      if (errorMsg.includes('already voted')) {
+        setHasVoted(true)
+        showToast({
+          variant: 'error',
+          title: 'Already Voted',
+          description: 'You have already cast your vote in this election',
+        })
+      } else if (errorMsg.includes('not registered')) {
+        showToast({
+          variant: 'error',
+          title: 'Not Registered',
+          description: 'You must be registered as a voter to cast a vote',
+        })
+      } else {
+        showToast({
+          variant: 'error',
+          title: 'Voting Failed',
+          description: errorMsg,
+        })
+      }
+      setSelectedCandidate(null)
     } finally {
       setIsVoting(false)
+    }
+  }
+
+  function handleFaceVerified(_faceToken: string) {
+    setFaceVerified(true)
+    setShowFaceVerification(false)
+    
+    // If there was a pending vote, cast it now
+    if (pendingVote) {
+      castVote(pendingVote.id, pendingVote.name)
+      setPendingVote(null)
     }
   }
 
@@ -158,20 +172,6 @@ export default function VotePage() {
     )
   }
 
-  if (!activeElection) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-blue-50/30 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900 p-4 sm:p-6 lg:p-10">
-        <div className="max-w-4xl mx-auto mt-12 lg:mt-20">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-8 text-center shadow-xl">
-            <AlertCircle className="h-16 w-16 text-slate-400 dark:text-slate-600 mx-auto mb-4" />
-            <h2 className="text-2xl font-bold text-slate-900 dark:text-slate-100 mb-2">No Active Election</h2>
-            <p className="text-slate-600 dark:text-slate-400">There are no elections currently open for voting.</p>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-blue-50/30 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900 p-4 sm:p-6 lg:p-10">
       <div className="max-w-6xl mx-auto mt-12 lg:mt-20">
@@ -179,24 +179,14 @@ export default function VotePage() {
         <div className="mb-8 text-center">
           <div className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-blue-500 to-blue-600 px-4 py-2 text-white text-sm font-semibold shadow-lg shadow-blue-500/30 mb-4">
             <VoteIcon className="h-4 w-4" />
-            LIVE ELECTION
+            BLOCKCHAIN VOTING
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold text-slate-900 dark:text-slate-100 mb-2">
-            {activeElection.title}
+            Cast Your Vote
           </h1>
-          {activeElection.description && (
-            <p className="text-lg text-slate-600 dark:text-slate-400 mb-4">{activeElection.description}</p>
-          )}
-          <div className="flex items-center justify-center gap-4 text-sm text-slate-600 dark:text-slate-400">
-            <div className="flex items-center gap-1">
-              <Calendar className="h-4 w-4" />
-              {activeElection.start_time && new Date(activeElection.start_time).toLocaleDateString()}
-            </div>
-            <div className="flex items-center gap-1">
-              <Users className="h-4 w-4" />
-              {candidates.length} Candidates
-            </div>
-          </div>
+          <p className="text-lg text-slate-600 dark:text-slate-400 mb-4">
+            Select a candidate to vote for
+          </p>
         </div>
 
         {/* Wallet Connection Required */}
@@ -235,14 +225,26 @@ export default function VotePage() {
           </div>
         )}
 
-        {/* Candidates Grid */}
-        {candidates.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-8 text-center shadow-xl">
-            <p className="text-slate-600 dark:text-slate-400">No candidates available for this election</p>
+        {/* Loading State */}
+        {loadingCandidates && (
+          <div className="flex items-center justify-center py-12">
+            <Loader2 className="h-8 w-8 animate-spin text-blue-400" />
           </div>
-        ) : (
+        )}
+
+        {/* No Candidates */}
+        {!loadingCandidates && blockchainCandidates.length === 0 && (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-8 text-center shadow-xl">
+            <AlertCircle className="h-16 w-16 text-slate-400 dark:text-slate-600 mx-auto mb-4" />
+            <h2 className="text-2xl font-bold text-slate-900 dark:text-slate-100 mb-2">No Candidates Available</h2>
+            <p className="text-slate-600 dark:text-slate-400">Please add candidates first from the admin panel.</p>
+          </div>
+        )}
+
+        {/* Candidates Grid */}
+        {!loadingCandidates && blockchainCandidates.length > 0 && (
           <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {candidates.map((candidate) => (
+            {blockchainCandidates.map((candidate) => (
               <div
                 key={candidate.id}
                 className={cn(
@@ -254,20 +256,17 @@ export default function VotePage() {
               >
                 <div className="flex items-start justify-between mb-4">
                   <div className="rounded-full bg-gradient-to-r from-purple-500 to-purple-600 dark:from-purple-500/20 dark:to-purple-600/10 px-4 py-2 text-sm font-semibold text-white dark:text-purple-400 shadow-md shadow-purple-500/30 dark:shadow-none">
-                    #{candidate.candidate_number}
+                    #{candidate.id}
                   </div>
                 </div>
 
                 <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100 mb-2">{candidate.name}</h3>
-                {candidate.description && (
-                  <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">{candidate.description}</p>
-                )}
+                <p className="text-sm text-emerald-400 mb-4">
+                  Current Votes: {candidate.voteCount}
+                </p>
 
                 <button
-                  onClick={() => {
-                    setSelectedCandidate(candidate.id)
-                    handleVoteClick(candidate)
-                  }}
+                  onClick={() => handleVoteClick(candidate.id, candidate.name)}
                   disabled={!account || hasVoted || isVoting || contractLoading}
                   className={cn(
                     'w-full rounded-lg px-4 py-3 font-semibold transition-all flex items-center justify-center gap-2',
@@ -304,12 +303,15 @@ export default function VotePage() {
       {showFaceVerification && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="max-w-md w-full">
+            <div className="mb-4 text-center">
+              <h3 className="text-xl font-bold text-white mb-2">Face Verification Required</h3>
+              <p className="text-slate-400 text-sm">Verify your identity before casting your vote</p>
+            </div>
             <FaceVerification
               onComplete={handleFaceVerified}
               onCancel={() => {
                 setShowFaceVerification(false)
                 setPendingVote(null)
-                setSelectedCandidate(null)
               }}
             />
           </div>

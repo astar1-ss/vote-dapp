@@ -1,21 +1,24 @@
-import { Loader2, Plus, UserCheck, Trash2 } from 'lucide-react'
+import { Loader2, Plus, UserCheck } from 'lucide-react'
 import { useState, useEffect } from 'react'
-import { useCandidates, useElections } from '../hooks/useSupabase'
 import { useWalletStore } from '../store/walletStore'
 import { useContractStore } from '../store/contractStore'
 import { showToast } from '../lib/toast'
 import { cn } from '../utils/cn'
 
+interface BlockchainCandidate {
+  id: number
+  name: string
+  voteCount: number
+}
+
 export default function CandidatesPage() {
   const { provider } = useWalletStore()
-  const { contract, initializeContract, addCandidate, loading: contractLoading } = useContractStore()
-  const { elections } = useElections()
-  const [selectedElection, setSelectedElection] = useState<string>('')
-  const { candidates, loading, addCandidate: addCandidateToDb, deleteCandidate, refetch } = useCandidates(selectedElection)
+  const { contract, initializeContract, addCandidate, getCandidateCount, getCandidate, loading: contractLoading } = useContractStore()
+  const [blockchainCandidates, setBlockchainCandidates] = useState<BlockchainCandidate[]>([])
+  const [loadingBlockchain, setLoadingBlockchain] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [isAdding, setIsAdding] = useState(false)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   useEffect(() => {
     if (provider && !contract) {
@@ -23,11 +26,35 @@ export default function CandidatesPage() {
     }
   }, [provider, contract, initializeContract])
 
+  // Fetch blockchain candidates
   useEffect(() => {
-    if (elections.length > 0 && !selectedElection) {
-      setSelectedElection(elections[0].id)
+    async function fetchBlockchainCandidates() {
+      if (!contract) return
+      
+      setLoadingBlockchain(true)
+      try {
+        const count = await getCandidateCount()
+        const fetchedCandidates: BlockchainCandidate[] = []
+        
+        for (let i = 1; i <= count; i++) {
+          const candidate = await getCandidate(i)
+          fetchedCandidates.push({
+            id: Number(candidate.id),
+            name: candidate.name,
+            voteCount: Number(candidate.voteCount)
+          })
+        }
+        
+        setBlockchainCandidates(fetchedCandidates)
+      } catch (error) {
+        console.error('Failed to fetch blockchain candidates:', error)
+      } finally {
+        setLoadingBlockchain(false)
+      }
     }
-  }, [elections, selectedElection])
+
+    fetchBlockchainCandidates()
+  }, [contract, getCandidateCount, getCandidate])
 
   async function handleAddCandidate(e: React.FormEvent) {
     e.preventDefault()
@@ -36,40 +63,37 @@ export default function CandidatesPage() {
       return
     }
 
-    if (!selectedElection) {
-      showToast({ variant: 'error', title: 'Error', description: 'Please select an election' })
+    if (!contract) {
+      showToast({ variant: 'error', title: 'Error', description: 'Please connect your wallet first' })
       return
     }
 
     setIsAdding(true)
 
     try {
-      let candidateNumber = candidates.length + 1
-
-      // Step 1: Add to blockchain (if wallet connected)
-      if (contract) {
-        candidateNumber = await addCandidate(name.trim())
-        showToast({
-          variant: 'success',
-          title: 'Candidate Added',
-          description: `${name} registered on blockchain as #${candidateNumber}`,
-        })
-      }
-
-      // Step 2: Add to Supabase
-      await addCandidateToDb(selectedElection, name.trim(), candidateNumber, description.trim() || undefined)
-
-      if (!contract) {
-        showToast({
-          variant: 'success',
-          title: 'Candidate Added',
-          description: `${name} added to database. Connect wallet to add on blockchain.`,
-        })
-      }
+      // Add to blockchain
+      const candidateNumber = await addCandidate(name.trim())
+      showToast({
+        variant: 'success',
+        title: 'Candidate Added',
+        description: `${name} registered on blockchain as #${candidateNumber}`,
+      })
 
       setName('')
       setDescription('')
-      refetch()
+      
+      // Refresh blockchain candidates
+      const count = await getCandidateCount()
+      const fetchedCandidates: BlockchainCandidate[] = []
+      for (let i = 1; i <= count; i++) {
+        const candidate = await getCandidate(i)
+        fetchedCandidates.push({
+          id: Number(candidate.id),
+          name: candidate.name,
+          voteCount: Number(candidate.voteCount)
+        })
+      }
+      setBlockchainCandidates(fetchedCandidates)
     } catch (error) {
       showToast({
         variant: 'error',
@@ -78,31 +102,6 @@ export default function CandidatesPage() {
       })
     } finally {
       setIsAdding(false)
-    }
-  }
-
-  async function handleDeleteCandidate(candidateId: string, candidateName: string) {
-    if (!confirm(`Are you sure you want to delete "${candidateName}"? This cannot be undone.`)) {
-      return
-    }
-
-    setDeletingId(candidateId)
-
-    try {
-      await deleteCandidate(candidateId)
-      showToast({
-        variant: 'success',
-        title: 'Candidate Deleted',
-        description: `${candidateName} has been removed`,
-      })
-    } catch (error) {
-      showToast({
-        variant: 'error',
-        title: 'Failed to Delete',
-        description: error instanceof Error ? error.message : 'An error occurred',
-      })
-    } finally {
-      setDeletingId(null)
     }
   }
 
@@ -124,25 +123,6 @@ export default function CandidatesPage() {
           </h2>
 
           <form onSubmit={handleAddCandidate} className="space-y-4">
-            {elections.length > 0 && (
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                  Election
-                </label>
-                <select
-                  value={selectedElection}
-                  onChange={(e) => setSelectedElection(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-800/60 px-4 py-3 text-slate-100 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                >
-                  {elections.map((election) => (
-                    <option key={election.id} value={election.id}>
-                      {election.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
             <div>
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
                 Candidate Name *
@@ -164,7 +144,7 @@ export default function CandidatesPage() {
               <textarea
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Brief description or party affiliation"
+                placeholder="Brief description of the candidate"
                 rows={3}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/60 px-4 py-3 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-purple-500 focus:outline-none focus:ring-2 focus:ring-purple-500/30 shadow-sm"
               />
@@ -172,7 +152,7 @@ export default function CandidatesPage() {
 
             <button
               type="submit"
-              disabled={isAdding || contractLoading || !selectedElection}
+              disabled={isAdding || contractLoading}
               className={cn(
                 'w-full rounded-lg px-4 py-3 font-semibold transition-all',
                 'bg-gradient-to-r from-purple-600 to-purple-700 text-white hover:from-purple-700 hover:to-purple-800',
@@ -202,54 +182,40 @@ export default function CandidatesPage() {
           </form>
         </div>
 
-        {/* Candidates List */}
+        {/* Blockchain Candidates List */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-6 backdrop-blur-sm shadow-xl shadow-slate-200/30 dark:shadow-slate-900/50">
           <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 mb-4">
-            Registered Candidates ({candidates.length})
+            Blockchain Candidates ({blockchainCandidates.length})
           </h2>
 
-          {loading ? (
+          {loadingBlockchain ? (
             <div className="flex items-center justify-center py-12">
               <Loader2 className="h-8 w-8 animate-spin text-purple-400" />
             </div>
-          ) : candidates.length === 0 ? (
+          ) : blockchainCandidates.length === 0 ? (
             <div className="text-center py-12">
               <p className="text-slate-400">No candidates added yet</p>
             </div>
           ) : (
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {candidates.map((candidate) => (
+              {blockchainCandidates.map((candidate) => (
                 <div
                   key={candidate.id}
                   className="rounded-lg border border-slate-700 bg-slate-800/40 p-6 transition hover:border-purple-500/50"
                 >
                   <div className="flex items-start justify-between mb-3">
                     <div className="rounded-full bg-purple-500/20 px-3 py-1 text-sm font-semibold text-purple-400">
-                      #{candidate.candidate_number}
+                      #{candidate.id}
                     </div>
-                    <button
-                      onClick={() => handleDeleteCandidate(candidate.id, candidate.name)}
-                      disabled={deletingId === candidate.id}
-                      className="rounded-lg p-2 text-slate-500 hover:bg-red-500/20 hover:text-red-400 transition-all disabled:opacity-50"
-                      title="Delete candidate"
-                    >
-                      {deletingId === candidate.id ? (
-                        <Loader2 className="h-5 w-5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-5 w-5" />
-                      )}
-                    </button>
                   </div>
                   <h3 className="text-lg font-semibold text-slate-100 mb-2">
                     {candidate.name}
                   </h3>
-                  {candidate.description && (
-                    <p className="text-sm text-slate-400 mb-3">
-                      {candidate.description}
-                    </p>
-                  )}
+                  <p className="text-sm text-emerald-400 mb-3">
+                    Votes: {candidate.voteCount}
+                  </p>
                   <p className="text-xs text-slate-500">
-                    Added: {new Date(candidate.created_at).toLocaleDateString()}
+                    ✅ Stored on blockchain
                   </p>
                 </div>
               ))}
