@@ -1,3 +1,4 @@
+
 # 🗳️ Blockchain Voting DApp
 
 A decentralized voting application built with **Solidity**, **React**, **TypeScript**, and **Supabase** featuring blockchain-based vote recording and face verification.
@@ -440,3 +441,7 @@ MIT License - Free to use for educational/demo purposes.
 **Built with ❤️ for decentralized democracy**
 
 For issues or questions, check [DEPLOYMENT.md](./DEPLOYMENT.md) and [TESTING.md](./TESTING.md)
+=======
+# vote-dapp
+Blockchain-based voting system using Solidity and Hardhat with facial authentication to ensure secure and transparent voting.
+>>>>>>> eba68583a3492d1804ce2b6a68b781c42ba2e7d4
